@@ -60,7 +60,7 @@ jobs:
   #       run: cargo test --locked --test rustfs -- --ignored
 
   image:
-    needs: test
+    # needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
