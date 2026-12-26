@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       rustfs:
-        image: rustfs/rustfs:latest
+        image: docker.mirrors.ustc.edu.cn/rustfs/rustfs:latest
         env:
           RUSTFS_ACCESS_KEY: electerm-test
           RUSTFS_SECRET_KEY: electerm-test-secret
