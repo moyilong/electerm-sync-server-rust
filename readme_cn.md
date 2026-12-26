@@ -75,7 +75,12 @@ RustFS 请填写 **S3 API 端口 9000**，而非控制台端口 9001。
 
 ## Docker 部署
 
+先在镜像构建之外编译二进制，使用 Bookworm 保持与运行镜像的系统库兼容。
+编译容器使用宿主机架构（`amd64` 或 `arm64`）：
+
 ```sh
+docker run --rm -v "$PWD:/app" -w /app rust:1-bookworm \
+  sh -c 'apt-get update && apt-get install -y --no-install-recommends cmake && sh bin/build-release'
 docker build -t electerm-sync .
 docker run -d --name electerm-sync --restart unless-stopped \
   --env-file .env -e HOST=0.0.0.0 -p 7837:7837 electerm-sync
@@ -87,7 +92,8 @@ RustFS 可用 `http://host.docker.internal:9000`。`127.0.0.1` 指向容器自�
 
 ## CI 与镜像发布
 
-GitHub Actions 先检查格式、Clippy、单元/API 测试和真实 RustFS 读写，再构建镜像。
+GitHub Actions 先检查格式、Clippy、单元/API 测试和真实 RustFS 读写，再在 amd64、arm64
+原生 runner 的 Bookworm 容器中编译并上传二进制产物。Buildx 只打包运行镜像和发布，不编译 Rust。
 PR 只构建 `linux/amd64` 验证；推送 `main`、`master`、`release`、`test` 分支、
 `v*` 标签或手动运行时，发布 `linux/amd64` 和 `linux/arm64` 镜像至
 `ghcr.io/<owner>/<repository>`。使用自带的 `GITHUB_TOKEN` 和 `packages: write` 权限，

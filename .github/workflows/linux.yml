@@ -59,14 +59,47 @@ jobs:
       - name: RustFS integration
         run: cargo test --locked --test rustfs -- --ignored
 
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"amd64","runner":"ubuntu-24.04"}]' || '[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]') }}
+    runs-on: ${{ matrix.runner }}
+    # Compile natively against the same glibc as the runtime image, outside Buildx.
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: apt-get update && apt-get install -y --no-install-recommends cmake
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.arch }}
+      - name: Compile release binary
+        run: sh bin/build-release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.arch }}
+          path: dist/${{ matrix.arch }}/electerm-sync-rust-server
+          if-no-files-found: error
+
   image:
-    # needs: test
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-amd64
+          path: dist/amd64
+      - uses: actions/download-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: binary-arm64
+          path: dist/arm64
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: Set image name

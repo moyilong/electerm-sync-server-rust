@@ -53,7 +53,7 @@ async fn rustfs_sync_round_trip() {
             jsonwebtoken::encode(
                 &jsonwebtoken::Header::default(),
                 &json!({"id": id, "exp": exp}),
-                &jsonwebtoken::EncodingKey::from_secret(b"rustfs-test-secret")
+                &jsonwebtoken::EncodingKey::from_secret(b"rustfs-test-secret").unwrap()
             )
             .unwrap()
         )

@@ -146,17 +146,21 @@ async fn s3_round_trip_overwrite_isolation_and_prefix() {
     );
     assert!(objects.lock().unwrap().contains_key("/sync/bob.json"));
     let count = objects.lock().unwrap().len();
-    for (id, status) in [(None, 401), (Some("../alice"), 400)] {
-        assert_eq!(
-            file_store::read(request(id), store.clone()).await.status(),
-            status
-        );
-        assert_eq!(
-            file_store::write(request(id), web::Json(json!({})), store.clone())
-                .await
-                .status(),
-            status
-        );
+    for (id, status, body) in [
+        (None, 401, "User ID not found"),
+        (
+            Some("../alice"),
+            400,
+            "Invalid user ID: Invalid user_id characters",
+        ),
+        (Some(""), 400, "Invalid user ID: Invalid user_id length"),
+    ] {
+        let read = file_store::read(request(id), store.clone()).await;
+        assert_eq!(read.status(), status);
+        assert_eq!(to_bytes(read.into_body()).await.unwrap(), body);
+        let written = file_store::write(request(id), web::Json(json!({})), store.clone()).await;
+        assert_eq!(written.status(), status);
+        assert_eq!(to_bytes(written.into_body()).await.unwrap(), body);
     }
     assert_eq!(objects.lock().unwrap().len(), count);
 }
@@ -236,7 +240,7 @@ async fn health_and_jwt_routes() {
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &json!({"id": id, "exp": exp}),
-            &jsonwebtoken::EncodingKey::from_secret(b"test-secret"),
+            &jsonwebtoken::EncodingKey::from_secret(b"test-secret").unwrap(),
         )
         .unwrap();
         let response = test::call_service(

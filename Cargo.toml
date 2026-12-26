@@ -8,9 +8,9 @@ include = ["/src/"]
 
 [dependencies]
 actix-web = "4.25.0"
-actix-web-httpauth = "0.8.3"
+actix-web-httpauth = "0.9.0"
 dotenv = "0.15.0"
-jsonwebtoken = { version = "10.4.0", features = ["use_pem", "rust_crypto"] }
+jsonwebtoken = { version = "12.0.0", features = ["use_pem", "rust_crypto"] }
 serde_json = "1.0.157"
 env_logger = "0.11.13"
 serde = { version = "1.0.230", features = ["derive"] }

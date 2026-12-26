@@ -79,7 +79,12 @@ backup and upload it again through Electerm. `DATABASE_PATH` is no longer used.
 
 ## Docker
 
+Compile the binary outside the image build, using Bookworm to match the runtime.
+The container uses the host architecture (`amd64` or `arm64`):
+
 ```sh
+docker run --rm -v "$PWD:/app" -w /app rust:1-bookworm \
+  sh -c 'apt-get update && apt-get install -y --no-install-recommends cmake && sh bin/build-release'
 docker build -t electerm-sync .
 docker run -d --name electerm-sync --restart unless-stopped \
   --env-file .env -e HOST=0.0.0.0 -p 7837:7837 electerm-sync
@@ -93,7 +98,9 @@ for RustFS on the Docker Desktop host. `127.0.0.1` refers to the container itsel
 ## CI and image publishing
 
 GitHub Actions runs formatting, Clippy, unit/API tests and an actual RustFS round
-trip before building the image. Pull requests build `linux/amd64` without publishing.
+trip before compiling release binaries on native amd64/arm64 runners in Bookworm
+containers. The binaries are uploaded as artifacts; Buildx only packages them into
+runtime images and publishes them. Pull requests build `linux/amd64` without publishing.
 Pushes to `main`, `master`, `release`, `test`, `v*` tags, and manual runs publish
 `linux/amd64` and `linux/arm64` images to `ghcr.io/<owner>/<repository>` using
 `GITHUB_TOKEN` (`packages: write`); no Docker Hub secret is required.

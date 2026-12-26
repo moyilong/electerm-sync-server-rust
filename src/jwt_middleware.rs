@@ -27,7 +27,8 @@ fn check_jwt(token: &str) -> Result<String, Error> {
     let jwt_secret =
         env::var("JWT_SECRET").map_err(|_| ErrorUnauthorized("JWT_SECRET not configured"))?;
 
-    let decoding_key = DecodingKey::from_secret(jwt_secret.as_bytes());
+    let decoding_key = DecodingKey::from_secret(jwt_secret.as_bytes())
+        .map_err(|_| ErrorUnauthorized("Invalid JWT_SECRET"))?;
     let mut validation = Validation::new(Algorithm::HS256);
     // Enable expiration validation for security
     validation.validate_exp = true;

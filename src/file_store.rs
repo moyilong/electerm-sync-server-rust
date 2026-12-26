@@ -1,4 +1,7 @@
-use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
+use actix_web::{
+    error::{ErrorBadRequest, ErrorUnauthorized},
+    web, HttpMessage, HttpRequest, HttpResponse,
+};
 use aws_config::{meta::region::RegionProviderChain, BehaviorVersion};
 use aws_sdk_s3::{
     config::{
@@ -110,14 +113,13 @@ fn sanitize_user_id(user_id: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn user_id(req: &HttpRequest) -> Result<String, HttpResponse> {
+fn user_id(req: &HttpRequest) -> Result<String, actix_web::Error> {
     let id = req
         .extensions()
         .get::<String>()
         .cloned()
-        .ok_or_else(|| HttpResponse::Unauthorized().body("User ID not found"))?;
-    sanitize_user_id(&id)
-        .map_err(|error| HttpResponse::BadRequest().body(format!("Invalid user ID: {error}")))?;
+        .ok_or_else(|| ErrorUnauthorized("User ID not found"))?;
+    sanitize_user_id(&id).map_err(|error| ErrorBadRequest(format!("Invalid user ID: {error}")))?;
     Ok(id)
 }
 
@@ -128,7 +130,7 @@ pub async fn write(
 ) -> HttpResponse {
     let id = match user_id(&req) {
         Ok(id) => id,
-        Err(response) => return response,
+        Err(error) => return error.error_response(),
     };
     let body = json_data.into_inner().to_string().into_bytes();
     match store
@@ -152,7 +154,7 @@ pub async fn write(
 pub async fn read(req: HttpRequest, store: web::Data<S3Store>) -> HttpResponse {
     let id = match user_id(&req) {
         Ok(id) => id,
-        Err(response) => return response,
+        Err(error) => return error.error_response(),
     };
     let object = match store
         .client
