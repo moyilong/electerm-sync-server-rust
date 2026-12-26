@@ -102,8 +102,16 @@ trip before compiling release binaries on native amd64/arm64 runners in Bookworm
 containers. The binaries are uploaded as artifacts; Buildx only packages them into
 runtime images and publishes them. Pull requests build `linux/amd64` without publishing.
 Pushes to `main`, `master`, `release`, `test`, `v*` tags, and manual runs publish
-`linux/amd64` and `linux/arm64` images to `ghcr.io/<owner>/<repository>` using
-`GITHUB_TOKEN` (`packages: write`); no Docker Hub secret is required.
+`linux/amd64` and `linux/arm64` images to both `ghcr.io/<owner>/<repository>` and
+`registry.cn-hangzhou.aliyuncs.com/zephyruse/electerm-sync-server-rust` with the same tags.
+GHCR uses `GITHUB_TOKEN` (`packages: write`); no Docker Hub secret is required.
+For Alibaba Cloud, configure these repository Actions secrets:
+
+- `ALIYUN_REGISTRY_USERNAME`: the container registry login username.
+- `ALIYUN_REGISTRY_PASSWORD`: the container registry login password.
+
+Ensure the Alibaba Cloud repository exists and the account can push to it.
+Both secrets are required for publishing; pull requests do not log in or push.
 
 Branch builds receive branch and SHA tags. A release tag such as `v1.2.3` publishes
 `1.2.3`, `1.2`, `latest` and a SHA tag; prereleases do not update `latest`.
@@ -114,6 +122,7 @@ Change the package visibility to public if anonymous pulls are desired.
 git tag v1.2.3
 git push origin v1.2.3
 docker pull ghcr.io/<owner>/<repository>:1.2.3
+docker pull registry.cn-hangzhou.aliyuncs.com/zephyruse/electerm-sync-server-rust:1.2.3
 ```
 
 ## Test

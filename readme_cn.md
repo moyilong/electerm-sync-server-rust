@@ -96,8 +96,16 @@ GitHub Actions 先检查格式、Clippy、单元/API 测试和真实 RustFS 读�
 原生 runner 的 Bookworm 容器中编译并上传二进制产物。Buildx 只打包运行镜像和发布，不编译 Rust。
 PR 只构建 `linux/amd64` 验证；推送 `main`、`master`、`release`、`test` 分支、
 `v*` 标签或手动运行时，发布 `linux/amd64` 和 `linux/arm64` 镜像至
-`ghcr.io/<owner>/<repository>`。使用自带的 `GITHUB_TOKEN` 和 `packages: write` 权限，
-无需 Docker Hub 密钥。仓库/组织设置需要允许 Actions 发布包，匿名拉取需将包改为公开。
+`ghcr.io/<owner>/<repository>` 和
+`registry.cn-hangzhou.aliyuncs.com/zephyruse/electerm-sync-server-rust`，两个仓库使用相同标签。
+GHCR 使用自带的 `GITHUB_TOKEN` 和 `packages: write` 权限，无需 Docker Hub 密钥。
+仓库/组织设置需要允许 Actions 发布包，匿名拉取需将包改为公开。
+阿里云推送需要在 GitHub 仓库的 Actions secrets 中配置：
+
+- `ALIYUN_REGISTRY_USERNAME`：容器镜像仓库登录用户名。
+- `ALIYUN_REGISTRY_PASSWORD`：容器镜像仓库登录密码。
+
+请确保阿里云镜像仓库已创建，且该账号具有推送权限。发布时必须配置这两个 secret；PR 不登录或推送镜像。
 
 分支构建生成分支名和 SHA 标签。`v1.2.3` 生成 `1.2.3`、`1.2`、`latest` 和 SHA 标签；
 预发布版本不更新 `latest`。
@@ -106,6 +114,7 @@ PR 只构建 `linux/amd64` 验证；推送 `main`、`master`、`release`、`test
 git tag v1.2.3
 git push origin v1.2.3
 docker pull ghcr.io/<owner>/<repository>:1.2.3
+docker pull registry.cn-hangzhou.aliyuncs.com/zephyruse/electerm-sync-server-rust:1.2.3
 ```
 
 ## 测试
