@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+
+cargo build --locked --release
+mkdir -p "dist/$arch"
+cp "${CARGO_TARGET_DIR:-target}/release/electerm-sync-rust-server" "dist/$arch/electerm-sync-rust-server"
