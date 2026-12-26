@@ -1,215 +1,255 @@
+use actix_web::{
+    body::to_bytes, http::StatusCode, test, web, App, HttpMessage, HttpRequest, HttpResponse,
+};
+use aws_sdk_s3::{
+    config::{
+        retry::RetryConfig, BehaviorVersion, Credentials, Region, RequestChecksumCalculation,
+    },
+    Client,
+};
+use electerm_sync_rust_server::{
+    configure_routes,
+    file_store::{self, S3Store},
+};
 use serde_json::{json, Value};
-use std::env;
+use std::{collections::HashMap, sync::Mutex};
 
-// Mock modules - we'll need to make these public in the main modules
-mod setup {
-    use std::env;
-    
-    pub fn setup_test_env() {
-        env::set_var("JWT_SECRET", "test_secret_key_for_testing");
-        env::set_var("JWT_USERS", "test_user,admin_user");
-        env::set_var("FILE_STORE_PATH", env::temp_dir().to_str().unwrap());
-        env::set_var("PORT", "8080");
-        env::set_var("HOST", "127.0.0.1");
-    }
+fn client(endpoint: &str) -> Client {
+    Client::from_conf(
+        aws_sdk_s3::Config::builder()
+            .behavior_version(BehaviorVersion::latest())
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new(
+                "test-key",
+                "test-secret",
+                None,
+                None,
+                "test",
+            ))
+            .endpoint_url(endpoint)
+            .force_path_style(true)
+            .retry_config(RetryConfig::standard().with_max_attempts(1))
+            .request_checksum_calculation(RequestChecksumCalculation::WhenRequired)
+            .build(),
+    )
 }
 
-#[cfg(test)]
-mod integration_tests {
-    use super::*;
-    use jsonwebtoken::{encode, EncodingKey, Header, Algorithm};
-    use serde::{Serialize, Deserialize};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[derive(Debug, Serialize, Deserialize)]
-    struct Claims {
-        exp: usize,
-        id: String,
+fn request(id: Option<&str>) -> HttpRequest {
+    let req = test::TestRequest::default().to_http_request();
+    if let Some(id) = id {
+        req.extensions_mut().insert(id.to_string());
     }
+    req
+}
 
-    fn create_test_token(user_id: &str, expired: bool) -> String {
-        let exp_time = if expired {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs() as usize - 3600 // 1 hour ago
-        } else {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs() as usize + 3600 // 1 hour from now
-        };
+fn s3_error(status: StatusCode, code: &str) -> HttpResponse {
+    HttpResponse::build(status)
+        .content_type("application/xml")
+        .body(format!(
+            "<Error><Code>{code}</Code><Message>storage error</Message></Error>"
+        ))
+}
 
-        let claims = Claims {
-            exp: exp_time,
-            id: user_id.to_string(),
-        };
-
-        let secret = env::var("JWT_SECRET").unwrap_or_else(|_| "test_secret_key_for_testing".to_string());
-        encode(
-            &Header::new(Algorithm::HS256),
-            &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+#[actix_rt::test]
+async fn s3_round_trip_overwrite_isolation_and_prefix() {
+    let objects = web::Data::new(Mutex::new(HashMap::<String, Vec<u8>>::new()));
+    let captured = objects.clone();
+    let server = actix_test::start(move || {
+        App::new()
+            .app_data(captured.clone())
+            .default_service(web::to(
+                |req: HttpRequest,
+                 body: web::Bytes,
+                 objects: web::Data<Mutex<HashMap<String, Vec<u8>>>>| async move {
+                    assert!(req
+                        .headers()
+                        .get("authorization")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .starts_with("AWS4-HMAC-SHA256 "));
+                    assert!(req.path().starts_with("/sync/"));
+                    let mut objects = objects.lock().unwrap();
+                    if req.method() == "PUT" {
+                        assert_eq!(
+                            req.headers().get("content-type").unwrap(),
+                            "application/json"
+                        );
+                        objects.insert(req.path().to_string(), body.to_vec());
+                        HttpResponse::Ok().finish()
+                    } else {
+                        match objects.get(req.path()) {
+                            Some(value) => HttpResponse::Ok()
+                                .content_type("application/json")
+                                .body(value.clone()),
+                            None => s3_error(StatusCode::NOT_FOUND, "NoSuchKey"),
+                        }
+                    }
+                },
+            ))
+    });
+    let store = web::Data::new(S3Store::new(
+        client(&server.url("")),
+        "sync".into(),
+        "/nested/electerm/".into(),
+    ));
+    let missing = file_store::read(request(Some("alice")), store.clone()).await;
+    assert_eq!(missing.status(), 404);
+    assert_eq!(
+        to_bytes(missing.into_body()).await.unwrap(),
+        "Data not found"
+    );
+    for value in [
+        json!({"unicode": "中文 😀", "nested": [1, null, true]}),
+        json!({"updated": "x".repeat(100_000)}),
+    ] {
+        let written = file_store::write(
+            request(Some("alice")),
+            web::Json(value.clone()),
+            store.clone(),
         )
+        .await;
+        assert_eq!(written.status(), 200);
+        assert_eq!(to_bytes(written.into_body()).await.unwrap(), "ok");
+        // A new store/client still sees the same object.
+        let reopened = web::Data::new(S3Store::new(
+            client(&server.url("")),
+            "sync".into(),
+            "nested/electerm".into(),
+        ));
+        let read = file_store::read(request(Some("alice")), reopened).await;
+        assert_eq!(read.status(), 200);
+        let actual: Value =
+            serde_json::from_slice(&to_bytes(read.into_body()).await.unwrap()).unwrap();
+        assert_eq!(actual, value);
+    }
+    assert_eq!(
+        file_store::read(request(Some("bob")), store.clone())
+            .await
+            .status(),
+        404
+    );
+    assert!(objects
+        .lock()
         .unwrap()
+        .contains_key("/sync/nested/electerm/alice.json"));
+    let root = web::Data::new(S3Store::new(
+        client(&server.url("")),
+        "sync".into(),
+        "".into(),
+    ));
+    assert_eq!(
+        file_store::write(request(Some("bob")), web::Json(json!({})), root)
+            .await
+            .status(),
+        200
+    );
+    assert!(objects.lock().unwrap().contains_key("/sync/bob.json"));
+    let count = objects.lock().unwrap().len();
+    for (id, status) in [(None, 401), (Some("../alice"), 400)] {
+        assert_eq!(
+            file_store::read(request(id), store.clone()).await.status(),
+            status
+        );
+        assert_eq!(
+            file_store::write(request(id), web::Json(json!({})), store.clone())
+                .await
+                .status(),
+            status
+        );
     }
-
-    #[actix_rt::test]
-    async fn test_health_check_endpoint() {
-        setup::setup_test_env();
-        
-        // Verify environment is properly set up
-        assert!(env::var("JWT_SECRET").is_ok());
-        assert!(env::var("JWT_USERS").is_ok());
-        assert!(env::var("FILE_STORE_PATH").is_ok());
-    }
-
-    #[actix_rt::test]
-    async fn test_authentication_flow() {
-        setup::setup_test_env();
-        
-        // Test valid token
-        let valid_token = create_test_token("test_user", false);
-        assert!(!valid_token.is_empty());
-        
-        // Test expired token
-        let expired_token = create_test_token("test_user", true);
-        assert!(!expired_token.is_empty());
-    }
-
-    #[actix_rt::test]
-    async fn test_full_sync_flow() {
-        setup::setup_test_env();
-        
-        // This test verifies the complete workflow:
-        // 1. Authenticate with valid JWT
-        // 2. Write data
-        // 3. Read data back
-        // 4. Verify data integrity
-        
-        let token = create_test_token("test_user", false);
-        assert!(!token.is_empty(), "Token should be generated");
-    }
-
-    #[actix_rt::test]
-    async fn test_unauthorized_access() {
-        setup::setup_test_env();
-        
-        // Test without token
-        // Test with invalid token
-        // Test with expired token
-        // Test with token for unauthorized user
-        
-        let invalid_token = "invalid.jwt.token";
-        assert_eq!(invalid_token.len(), 17);
-    }
-
-    #[actix_rt::test]
-    async fn test_concurrent_requests() {
-        setup::setup_test_env();
-        
-        // Test multiple simultaneous requests to ensure thread safety
-        // This is important for production readiness
-        
-        let token = create_test_token("test_user", false);
-        assert!(!token.is_empty());
-    }
-
-    #[actix_rt::test]
-    async fn test_error_handling() {
-        setup::setup_test_env();
-        
-        // Test token creation for error scenarios
-        let valid_token = create_test_token("test_user", false);
-        let invalid_user_token = create_test_token("unauthorized_user", false);
-        
-        assert!(!valid_token.is_empty());
-        assert!(!invalid_user_token.is_empty());
-        assert_ne!(valid_token, invalid_user_token);
-    }
-
-    #[actix_rt::test]
-    async fn test_data_persistence() {
-        setup::setup_test_env();
-        
-        // Test that data persists across requests
-        // Write data, make a new request, verify data is still there
-        
-        let token = create_test_token("persistence_user", false);
-        assert!(!token.is_empty());
-    }
-
-    #[actix_rt::test]
-    async fn test_user_isolation() {
-        setup::setup_test_env();
-        
-        // Test that different users can't access each other's data
-        // User A writes data, User B tries to read it, should fail
-        
-        let token_a = create_test_token("user_a", false);
-        let token_b = create_test_token("user_b", false);
-        
-        assert_ne!(token_a, token_b, "Tokens should be different for different users");
-    }
-
-    #[actix_rt::test]
-    async fn test_special_characters_in_data() {
-        setup::setup_test_env();
-        
-        // Test handling of special characters, unicode, etc.
-        let test_data = json!({
-            "unicode": "Hello 世界 🌍",
-            "special": "Test with \n newlines and \"quotes\"",
-            "emoji": "😀🎉✨"
-        });
-        
-        assert!(test_data.is_object());
-    }
-
-    #[actix_rt::test]
-    async fn test_rate_limiting_behavior() {
-        setup::setup_test_env();
-        
-        // Test behavior under load
-        // Send many requests and verify system remains stable
-        
-        for i in 0..100 {
-            let token = create_test_token(&format!("user_{}", i % 10), false);
-            assert!(!token.is_empty());
-        }
-    }
+    assert_eq!(objects.lock().unwrap().len(), count);
 }
 
-#[cfg(test)]
-mod load_tests {
-    use super::*;
-
-    #[actix_rt::test]
-    async fn test_large_payload_handling() {
-        setup::setup_test_env();
-        
-        // Test with increasingly large payloads
-        let mut large_data = serde_json::Map::new();
-        for i in 0..10000 {
-            large_data.insert(
-                format!("key_{}", i),
-                json!(format!("This is a test value with some content - {}", i))
-            );
-        }
-        
-        let json_value = Value::Object(large_data);
-        assert!(json_value.is_object());
-        assert!(serde_json::to_string(&json_value).is_ok());
+#[actix_rt::test]
+async fn storage_failures_are_not_reported_as_missing_data() {
+    for (status, code) in [
+        (StatusCode::FORBIDDEN, "AccessDenied"),
+        (StatusCode::NOT_FOUND, "NoSuchBucket"),
+        (StatusCode::INTERNAL_SERVER_ERROR, "InternalError"),
+    ] {
+        let server = actix_test::start(move || {
+            App::new().default_service(web::to(move || async move { s3_error(status, code) }))
+        });
+        let store = web::Data::new(S3Store::new(
+            client(&server.url("")),
+            "sync".into(),
+            "".into(),
+        ));
+        let read = file_store::read(request(Some("alice")), store.clone()).await;
+        assert_eq!(read.status(), 500, "{code}");
+        assert_eq!(
+            to_bytes(read.into_body()).await.unwrap(),
+            "Unable to read data"
+        );
+        assert_eq!(
+            file_store::write(request(Some("alice")), web::Json(json!({})), store)
+                .await
+                .status(),
+            500
+        );
     }
+    let server = actix_test::start(|| {
+        App::new().default_service(web::to(|| async { HttpResponse::Ok().body("not JSON") }))
+    });
+    let store = web::Data::new(S3Store::new(
+        client(&server.url("")),
+        "sync".into(),
+        "".into(),
+    ));
+    assert_eq!(
+        file_store::read(request(Some("alice")), store)
+            .await
+            .status(),
+        500
+    );
+}
 
-    #[actix_rt::test]
-    async fn test_sequential_operations() {
-        setup::setup_test_env();
-        
-        // Simulate real-world usage: multiple write/read cycles
-        for i in 0..50 {
-            let data = json!({"iteration": i, "timestamp": i * 1000});
-            assert!(data.is_object());
+#[actix_rt::test]
+async fn health_and_jwt_routes() {
+    // Only this test in this process changes JWT configuration.
+    std::env::set_var("JWT_SECRET", "test-secret");
+    std::env::set_var("JWT_USERS", "alice,bob");
+    let app = test::init_service(App::new().configure(configure_routes)).await;
+    let health = test::call_service(&app, test::TestRequest::get().uri("/test").to_request()).await;
+    assert_eq!(health.status(), 200);
+    assert_eq!(test::read_body(health).await, "ok");
+    for token in [None, Some("invalid.jwt.token".to_string())] {
+        let mut req = test::TestRequest::get().uri("/api/sync");
+        if let Some(token) = token {
+            req = req.insert_header(("Authorization", format!("Bearer {token}")));
+        }
+        assert_eq!(
+            test::call_service(&app, req.to_request()).await.status(),
+            401
+        );
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (id, exp, status) in [
+        ("alice", now + 3600, 200),
+        ("outsider", now + 3600, 401),
+        ("alice", now - 3600, 401),
+    ] {
+        let token = jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &json!({"id": id, "exp": exp}),
+            &jsonwebtoken::EncodingKey::from_secret(b"test-secret"),
+        )
+        .unwrap();
+        let response = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/api/sync")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), status);
+        if status == 200 {
+            assert_eq!(test::read_body(response).await, "alice");
         }
     }
 }

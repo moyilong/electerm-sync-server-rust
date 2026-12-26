@@ -46,10 +46,81 @@ cargo build --release
 ./target/release/electerm-sync-rust-server
 ```
 
+## S3 存储（兼容 AWS S3 / RustFS）
+
+每个用户的数据保存为 `<S3_PREFIX>/<user_id>.json` 对象。请预先创建桶，
+并授予服务账号该前缀下的 `s3:GetObject` 和 `s3:PutObject` 权限；服务不会自动创建桶。
+复制 `sample.env` 为 `.env` 后配置：
+
+| 环境变量 | 说明 / 默认值 |
+| --- | --- |
+| `S3_BUCKET` | 必填，桶名 |
+| `S3_ENDPOINT` | RustFS S3 API 地址，如 `http://127.0.0.1:9000`；AWS S3 可省略 |
+| `S3_REGION` | 签名区域，回退到 AWS SDK 默认区域配置，再回退到 `us-east-1` |
+| `S3_FORCE_PATH_STYLE` | 默认 `true`，兼容 RustFS；虚拟主机寻址设为 `false` |
+| `S3_PREFIX` | 默认 `electerm/`；留空则保存在桶根目录 |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | RustFS 或 AWS 的访问凭据 |
+| `AWS_SESSION_TOKEN` | 可选，AWS 临时凭据的令牌 |
+
+也支持 AWS SDK 默认凭据链（环境变量、共享配置、IAM 角色等）；使用 IAM 角色时
+省略显式凭据。`JWT_SECRET` 和 `JWT_USERS` 必填，生产环境必须替换示例密钥。
+RustFS 请填写 **S3 API 端口 9000**，而非控制台端口 9001。
+
+`PUT /api/sync` 覆盖当前用户对象，`GET` 读取，`POST` 验证 JWT；对象不存在返回 404，
+存储错误返回 500。`/test` 仅检查服务进程，不检查 S3 可用性。
+
+原 SQLite 数据**不会自动迁移**。切换前，将 `user_data.data` 中每个用户的 JSON 上传到
+`<S3_PREFIX>/<user_id>.json`，或备份客户端数据后通过 Electerm 重新上传。
+`DATABASE_PATH` 不再使用。
+
+## Docker 部署
+
+```sh
+docker build -t electerm-sync .
+docker run -d --name electerm-sync --restart unless-stopped \
+  --env-file .env -e HOST=0.0.0.0 -p 7837:7837 electerm-sync
+```
+
+镜像以非 root 用户运行，无需本地数据卷。容器内的 `S3_ENDPOINT` 必须能从容器访问：
+同一 Docker 网络中的 RustFS 可用 `http://rustfs:9000`，Docker Desktop 宿主机上的
+RustFS 可用 `http://host.docker.internal:9000`。`127.0.0.1` 指向容器自身。
+
+## CI 与镜像发布
+
+GitHub Actions 先检查格式、Clippy、单元/API 测试和真实 RustFS 读写，再构建镜像。
+PR 只构建 `linux/amd64` 验证；推送 `main`、`master`、`release`、`test` 分支、
+`v*` 标签或手动运行时，发布 `linux/amd64` 和 `linux/arm64` 镜像至
+`ghcr.io/<owner>/<repository>`。使用自带的 `GITHUB_TOKEN` 和 `packages: write` 权限，
+无需 Docker Hub 密钥。仓库/组织设置需要允许 Actions 发布包，匿名拉取需将包改为公开。
+
+分支构建生成分支名和 SHA 标签。`v1.2.3` 生成 `1.2.3`、`1.2`、`latest` 和 SHA 标签；
+预发布版本不更新 `latest`。
+
+```sh
+git tag v1.2.3
+git push origin v1.2.3
+docker pull ghcr.io/<owner>/<repository>:1.2.3
+```
+
 ## 测试
 
 ```sh
-cargo test -- --test-threads=1
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+真实 RustFS 集成测试使用临时桶，测试凭据需具备创建和删除桶的权限：
+
+```sh
+docker run --rm -d --name electerm-rustfs-test -p 127.0.0.1:19000:9000 \
+  -e RUSTFS_ACCESS_KEY=electerm-test -e RUSTFS_SECRET_KEY=electerm-test-secret \
+  rustfs/rustfs:latest /data
+# 等待 http://127.0.0.1:19000/health/ready 返回 HTTP 200。
+AWS_ACCESS_KEY_ID=electerm-test AWS_SECRET_ACCESS_KEY=electerm-test-secret \
+  RUSTFS_TEST_ENDPOINT=http://127.0.0.1:19000 \
+  cargo test --locked --test rustfs -- --ignored
+docker stop electerm-rustfs-test
 ```
 
 ## 编写自己的数据存储

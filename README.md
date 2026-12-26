@@ -46,10 +46,90 @@ cargo build --release
 ./target/release/electerm-sync-rust-server
 ```
 
+## S3 storage (AWS S3 / RustFS)
+
+The server stores one JSON object per user at `<S3_PREFIX>/<user_id>.json`.
+Create the bucket first and give the server credentials `s3:GetObject` and
+`s3:PutObject` access to that prefix. The server does not create buckets.
+
+Copy `sample.env` to `.env` and configure:
+
+| Variable | Meaning / default |
+| --- | --- |
+| `S3_BUCKET` | Required bucket name |
+| `S3_ENDPOINT` | RustFS S3 API URL, e.g. `http://127.0.0.1:9000`; omit for AWS S3 |
+| `S3_REGION` | Signing region; falls back to the AWS SDK region chain, then `us-east-1` |
+| `S3_FORCE_PATH_STYLE` | `true` by default for RustFS; set `false` for virtual-host addressing |
+| `S3_PREFIX` | Object prefix, default `electerm/`; empty means bucket root |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | RustFS or AWS credentials |
+| `AWS_SESSION_TOKEN` | Optional temporary AWS credential token |
+
+The AWS SDK also supports its default credential providers, including environment,
+shared profiles and IAM roles. Omit explicit credentials when using an IAM role.
+`JWT_SECRET` and `JWT_USERS` are required. Never use the sample secret in production.
+
+Use the RustFS **S3 API port (9000)**, not the console port (9001).
+The `/test` endpoint is a process health check; it does not probe S3.
+`PUT /api/sync` overwrites the user's object, `GET` reads it, and `POST` tests JWT
+authentication. Missing objects return 404; storage failures return 500.
+
+Existing SQLite data is **not migrated automatically**. Before switching, export
+each `user_data.data` value as JSON to `<S3_PREFIX>/<user_id>.json`, or keep a client
+backup and upload it again through Electerm. `DATABASE_PATH` is no longer used.
+
+## Docker
+
+```sh
+docker build -t electerm-sync .
+docker run -d --name electerm-sync --restart unless-stopped \
+  --env-file .env -e HOST=0.0.0.0 -p 7837:7837 electerm-sync
+```
+
+The image runs as a non-root user and needs no local data volume. Within a container,
+`S3_ENDPOINT` must be reachable from that container: use `http://rustfs:9000` for a
+RustFS container on the same Docker network, or `http://host.docker.internal:9000`
+for RustFS on the Docker Desktop host. `127.0.0.1` refers to the container itself.
+
+## CI and image publishing
+
+GitHub Actions runs formatting, Clippy, unit/API tests and an actual RustFS round
+trip before building the image. Pull requests build `linux/amd64` without publishing.
+Pushes to `main`, `master`, `release`, `test`, `v*` tags, and manual runs publish
+`linux/amd64` and `linux/arm64` images to `ghcr.io/<owner>/<repository>` using
+`GITHUB_TOKEN` (`packages: write`); no Docker Hub secret is required.
+
+Branch builds receive branch and SHA tags. A release tag such as `v1.2.3` publishes
+`1.2.3`, `1.2`, `latest` and a SHA tag; prereleases do not update `latest`.
+Enable GitHub Actions and package publishing in repository/organization settings.
+Change the package visibility to public if anonymous pulls are desired.
+
+```sh
+git tag v1.2.3
+git push origin v1.2.3
+docker pull ghcr.io/<owner>/<repository>:1.2.3
+```
+
 ## Test
 
 ```sh
-cargo test -- --test-threads=1
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+Run the optional real RustFS test against a disposable instance (it creates and
+removes its own temporary bucket; the test credentials need bucket creation and
+deletion permissions):
+
+```sh
+docker run --rm -d --name electerm-rustfs-test -p 127.0.0.1:19000:9000 \
+  -e RUSTFS_ACCESS_KEY=electerm-test -e RUSTFS_SECRET_KEY=electerm-test-secret \
+  rustfs/rustfs:latest /data
+# Wait until http://127.0.0.1:19000/health/ready responds with HTTP 200.
+AWS_ACCESS_KEY_ID=electerm-test AWS_SECRET_ACCESS_KEY=electerm-test-secret \
+  RUSTFS_TEST_ENDPOINT=http://127.0.0.1:19000 \
+  cargo test --locked --test rustfs -- --ignored
+docker stop electerm-rustfs-test
 ```
 
 ## Write your own data store
