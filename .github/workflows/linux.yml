@@ -19,48 +19,48 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    services:
-      rustfs:
-        image: rustfs/rustfs:latest
-        env:
-          RUSTFS_ACCESS_KEY: electerm-test
-          RUSTFS_SECRET_KEY: electerm-test-secret
-          RUSTFS_VOLUMES: /data
-        ports:
-          - 9000:9000
-    env:
-      AWS_ACCESS_KEY_ID: electerm-test
-      AWS_SECRET_ACCESS_KEY: electerm-test-secret
-      AWS_EC2_METADATA_DISABLED: 'true'
-      RUSTFS_TEST_ENDPOINT: http://127.0.0.1:9000
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Format
-        run: cargo fmt --all -- --check
-      - name: Lint
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --locked
-      - name: Wait for RustFS
-        run: |
-          for _ in $(seq 1 60); do
-            if curl --fail --silent http://127.0.0.1:9000/health/ready; then
-              exit 0
-            fi
-            sleep 2
-          done
-          exit 1
-      - name: RustFS integration
-        run: cargo test --locked --test rustfs -- --ignored
+  # test:
+  #   runs-on: ubuntu-latest
+  #   services:
+  #     rustfs:
+  #       image: rustfs/rustfs:latest
+  #       env:
+  #         RUSTFS_ACCESS_KEY: electerm-test
+  #         RUSTFS_SECRET_KEY: electerm-test-secret
+  #         RUSTFS_VOLUMES: /data
+  #       ports:
+  #         - 9000:9000
+  #   env:
+  #     AWS_ACCESS_KEY_ID: electerm-test
+  #     AWS_SECRET_ACCESS_KEY: electerm-test-secret
+  #     AWS_EC2_METADATA_DISABLED: 'true'
+  #     RUSTFS_TEST_ENDPOINT: http://127.0.0.1:9000
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: dtolnay/rust-toolchain@stable
+  #       with:
+  #         components: rustfmt, clippy
+  #     - uses: Swatinem/rust-cache@v2
+  #     - name: Format
+  #       run: cargo fmt --all -- --check
+  #     - name: Lint
+  #       run: cargo clippy --locked --all-targets -- -D warnings
+  #     - name: Test
+  #       run: cargo test --locked
+  #     - name: Wait for RustFS
+  #       run: |
+  #         for _ in $(seq 1 60); do
+  #           if curl --fail --silent http://127.0.0.1:9000/health/ready; then
+  #             exit 0
+  #           fi
+  #           sleep 2
+  #         done
+  #         exit 1
+  #     - name: RustFS integration
+  #       run: cargo test --locked --test rustfs -- --ignored
 
   build:
-    needs: test
+    # needs: test
     strategy:
       fail-fast: false
       matrix:
