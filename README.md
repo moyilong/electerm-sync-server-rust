@@ -90,6 +90,10 @@ docker run -d --name electerm-sync --restart unless-stopped \
   --env-file .env -e HOST=0.0.0.0 -p 7837:7837 electerm-sync
 ```
 
+Docker checks `GET /test` on the container's configured `PORT` every 30 seconds.
+This checks that the HTTP server responds; it does not check S3 availability.
+Use `docker inspect --format '{{.State.Health.Status}}' electerm-sync` to view its status.
+
 The image runs as a non-root user and needs no local data volume. Within a container,
 `S3_ENDPOINT` must be reachable from that container: use `http://rustfs:9000` for a
 RustFS container on the same Docker network, or `http://host.docker.internal:9000`
